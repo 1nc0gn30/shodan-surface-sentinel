@@ -101,8 +101,9 @@ python3 -m pytest -q
 
 The test suite verifies target URL/port stripping, `COMMON_PORTS` mappings, ephemeral-port HTTP `/health` and `/api/scan?target=127.0.0.1` responses, root HTML rendering, and CLI `--help` / `scan 127.0.0.1 --json` execution.
 
-## License
+## Support & License
 
-Released under the [MIT License](LICENSE). Copyright (c) 2026 [1nc0gn30](https://1nc0gn30.si) (`@1nc0gn30`) & [NullAI](https://nullai.tech).
-
-100% free and open-source with zero paywalls. Optional support: [Buy Us a Coffee (Stripe)](https://buy.stripe.com/3cIfZg27PdKo2D64Ocfw40X).
+100% free and open-source with zero paywalls under the [MIT License](LICENSE).
+- Optional support: [Buy Us a Coffee (Stripe)](https://buy.stripe.com/3cIfZg27PdKo2D64Ocfw40X)
+- **Solana Tip Address**: `GG2eQbVh8ut1BK6j1A2tz7pSySdLpD38BgyEhGcxdXoK`
+- Engineered by **Neal Frazier Tech (`@1nc0gn30`) • NullAI Platform** ([https://nullai.tech](https://nullai.tech)) • [GitHub Repository](https://github.com/1nc0gn30/shodan-surface-sentinel)
