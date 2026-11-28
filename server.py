@@ -24,6 +24,51 @@ ROOT_DIR = Path(__file__).resolve().parent
 PUBLIC_DIR = ROOT_DIR / "public"
 START_TIME = time.time()
 
+_TRUSTED_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def _is_trusted_host(value) -> bool:
+    """True only for loopback Host headers (DNS-rebinding guard)."""
+    if not value:
+        return False
+    host = str(value).split("@")[-1].split(",")[0].strip()
+    if host.startswith("["):
+        hostname = host[1:].split("]")[0]
+    else:
+        try:
+            import ipaddress as _ip
+            if _ip.ip_address(host).is_loopback:
+                return True
+        except ValueError:
+            hostname = host.split(":")[0].strip().lower()
+    return hostname in _TRUSTED_HOSTS
+
+
+def _cors_origin(handler) -> str:
+    """Echo the Origin only when it is local; never '*'."""
+    from urllib.parse import urlparse
+    origin = handler.headers.get("Origin", "")
+    if not origin:
+        return "http://127.0.0.1"
+    try:
+        u = urlparse(origin)
+    except Exception:
+        return "http://127.0.0.1"
+    if u.scheme in ("http", "https") and (u.hostname or "") in _TRUSTED_HOSTS:
+        return origin
+    return "http://127.0.0.1"
+
+
+def _is_local_ip(ip: str) -> bool:
+    """True for loopback / private / link-local / reserved addresses (never queried externally)."""
+    try:
+        import ipaddress as _ip
+        addr = _ip.ip_address(ip)
+        return addr.is_loopback or addr.is_private or addr.is_link_local or addr.is_reserved or addr.is_multicast or addr.is_unspecified
+    except ValueError:
+        lowered = ip.strip().lower()
+        return lowered in ("localhost", "localhost.localdomain")
+
 COMMON_PORTS = {
     21: "FTP",
     22: "SSH",
@@ -92,10 +137,15 @@ def query_internetdb(ip: str):
         return None, f"InternetDB query error: {str(e)}"
 
 class SurfaceSentinelHandler(SimpleHTTPRequestHandler):
+    server_version = "ShodanSentinel"
+    sys_version = ""
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(PUBLIC_DIR), **kwargs)
 
     def do_GET(self):
+        if self._deny_non_loopback_host():
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
@@ -125,8 +175,8 @@ class SurfaceSentinelHandler(SimpleHTTPRequestHandler):
                 self.send_json(400, {"error": err, "target": target})
                 return
 
-            # Check if local loopback or private RFC1918
-            is_local = ip.startswith("127.") or ip == "::1" or ip.startswith("10.") or ip.startswith("192.168.")
+            # Check if loopback / private / link-local / reserved: never queried externally
+            is_local = _is_local_ip(ip)
             if is_local:
                 # Return local defensive audit
                 res = {
@@ -203,32 +253,81 @@ class SurfaceSentinelHandler(SimpleHTTPRequestHandler):
 
         super().do_GET()
 
+    def _deny_non_loopback_host(self):
+        """Reject DNS-rebinding style Host headers with 403. True when denied."""
+        if not _is_trusted_host(self.headers.get("Host", "")):
+            body = b'{"error": "Forbidden: non-loopback Host header"}'
+            self.send_response(403)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+        return False
+
+    def _send_security_headers(self):
+        """Loopback-hardened security headers on every response.
+
+        No X-Frame-Options on purpose: it cannot express an allowlist and
+        SAMEORIGIN would break the first-party Studio embed on :3000. The
+        CSP frame-ancestors allowlist below is the enforced policy.
+        """
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        # NOTE: script/style 'unsafe-inline' covers this page's own first-party
+        # app logic + init scripts + presentational attributes (audited: no
+        # eval, no remote code, no external fetches — all scripts same-origin).
+        # Google Fonts allowlisted for the JetBrains Mono / Plus Jakarta Sans /
+        # Syne webfonts.
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "img-src 'self' data: blob:; "
+            "font-src 'self' data: https://fonts.gstatic.com; "
+            "connect-src 'self' http://127.0.0.1:* http://localhost:*; "
+            "frame-ancestors 'self' http://127.0.0.1:3000 http://localhost:3000 http://127.0.0.1:* http://localhost:*; "
+            "base-uri 'self'; "
+            "object-src 'none'"
+        )
+
+    def end_headers(self):
+        self._send_security_headers()
+        super().end_headers()
+
     def send_json(self, status_code, data):
         payload = json.dumps(data, indent=2).encode("utf-8")
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Origin", _cors_origin(self))
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
         self.wfile.write(payload)
 
     def do_OPTIONS(self):
+        if self._deny_non_loopback_host():
+            return
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Origin", _cors_origin(self))
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
 
     def log_message(self, format, *args):
-        if "- -" in args[0] or "200" in args[0]:
+        msg = str(args[0]) if args else ""
+        if "- -" in msg or " 200 " in msg or msg == "200":
             return
-        sys.stderr.write(f"[{self.log_date_time_string()}] {args[0]}\n")
+        sys.stderr.write(f"[{self.log_date_time_string()}] {msg}\n")
 
 def run(host="127.0.0.1", port=8130):
+    from http.server import ThreadingHTTPServer
     server_address = (host, port)
-    httpd = HTTPServer(server_address, SurfaceSentinelHandler)
+    httpd = ThreadingHTTPServer(server_address, SurfaceSentinelHandler)
     print(f"✦ Shodan Attack Surface Sentinel running on http://{host}:{port}")
     print(f"  Health endpoint: http://{host}:{port}/health")
     print(f"  Scan API:        http://{host}:{port}/api/scan?target=1.1.1.1")
