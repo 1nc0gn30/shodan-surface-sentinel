@@ -523,6 +523,9 @@
         <button id="scanBtn" class="btn-scan" onclick="performScan()">
           <span>⚡ Audit Surface</span>
         </button>
+        <button id="copyScanLinkBtn" class="btn-scan" type="button" aria-label="Copy shareable scan link" style="margin-left:8px">
+          <span>⧉ Copy scan link</span>
+        </button>
       </div>
 
       <div class="preset-chips">
@@ -745,8 +748,66 @@
       alert('Attack surface telemetry copied to clipboard!');
     }
 
-    // Run initial scan on load
-    performScan();
+    // Shareable scan links (?target=). Prefill only — never auto-scans on load.
+    function validReplayTarget(v) {
+      const t = String(v || '').trim().slice(0, 253);
+      return /^[A-Za-z0-9.\-:[\]]+$/.test(t) ? t : null;
+    }
+    function applyScanFromURL() {
+      if (window.__scanConsumed) return false;
+      window.__scanConsumed = true;
+      let params;
+      try { params = new URLSearchParams(window.location.search || ''); } catch (e) { return false; }
+      if (!params || [...params.keys()].length === 0) return false;
+      if (params.has('target')) {
+        const t = validReplayTarget(params.get('target'));
+        if (t) {
+          document.getElementById('targetInput').value = t;
+          return true;
+        }
+      }
+      return false;
+    }
+    function buildScanLink() {
+      const params = new URLSearchParams();
+      const cur = String(document.getElementById('targetInput').value || '').trim().slice(0, 253);
+      if (cur) params.set('target', cur);
+      return window.location.origin + window.location.pathname + '?' + params.toString();
+    }
+    function copyScanLink(btn) {
+      const link = buildScanLink();
+      const label = btn.querySelector('span');
+      const done = () => {
+        if (!label) return;
+        const orig = label.textContent;
+        label.textContent = '✓ Scan link copied';
+        setTimeout(() => { label.textContent = orig; }, 1600);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(link).then(done).catch(() => fallbackCopyScanLink(link, done));
+      } else {
+        fallbackCopyScanLink(link, done);
+      }
+    }
+    function fallbackCopyScanLink(link, done) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = link;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'absolute';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch (e) { /* clipboard unavailable; link still built */ }
+      if (done) done();
+    }
+    document.getElementById('copyScanLinkBtn').addEventListener('click', function () { copyScanLink(this); });
+
+    // Run initial scan on load (skipped when a replay target was just
+    // prefilled — the operator reviews it, then presses Audit Surface).
+    if (!applyScanFromURL()) performScan();
   </script>
   
 
